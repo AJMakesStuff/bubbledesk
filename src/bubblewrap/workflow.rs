@@ -18,6 +18,11 @@ use crate::credentials::KeyPasswords;
 /// Free space below which a build is refused.
 const MIN_BUILD_SPACE: u64 = 1 << 30;
 
+/// Minimum Android API level for new projects. Bubblewrap 1.28.0 defaults to 21,
+/// but the `androidbrowserhelper` library its projects use requires 24, so the
+/// build fails with the default.
+pub const MIN_SDK_VERSION: u64 = 24;
+
 #[derive(Clone, Debug)]
 pub enum IconSource {
     Url(String),
@@ -219,6 +224,10 @@ pub fn generate_project(bw: &Bubblewrap, new: &NewProject, ctx: &RunContext) -> 
     let mut project =
         TwaProject::load(dir).context("Bubblewrap finished but did not write twa-manifest.json")?;
     apply_overrides(&mut project, &new.overrides);
+    if !new.overrides.contains_key("minSdkVersion") {
+        let current = project.number("minSdkVersion").unwrap_or(0);
+        project.set("minSdkVersion", current.max(MIN_SDK_VERSION));
+    }
     for field in ICON_FIELDS {
         if let Some(url) = icon_url(field) {
             project.set_str(field, &url);
@@ -501,6 +510,7 @@ mod tests {
         assert_eq!(p.str("host"), "example.com");
         assert_eq!((p.version_name(), p.version_code()), ("2.0.0", 7));
         assert_eq!(p.json["fromCli"], true);
+        assert_eq!(p.number("minSdkVersion"), Some(MIN_SDK_VERSION));
         assert_eq!(p.key_path().unwrap(), key);
         assert!(generate_project(&bw, &new, &ctx).is_err(), "no overwrite");
     }

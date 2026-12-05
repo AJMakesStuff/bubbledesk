@@ -1078,6 +1078,7 @@ fn features(editor: &Editor, column: &gtk::Box) {
     if editor.supports("minSdkVersion") {
         let spin = adw::SpinRow::with_range(19.0, 40.0, 1.0);
         spin.set_title("Minimum Android API level");
+        spin.set_subtitle("Builds currently need 24 (Android 7.0) or higher");
         spin.set_value(
             editor
                 .project

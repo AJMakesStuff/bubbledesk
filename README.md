@@ -126,6 +126,11 @@ BubbleDesk looks for the tools above and shows what is missing. On the
    accept an SDK licence.
 7. Export the APK or App Bundle, or *Install on device*.
 
+New projects require Android 7.0 (API level 24) or newer. Bubblewrap 1.28.0
+defaults to 21, which fails to build because a library it uses needs 24. For an
+imported or older project, set **Android Features → Minimum Android API level**
+to 24, save, then build.
+
 A build is reported as successful only when Bubblewrap exits successfully and the
 expected files exist. Bubblewrap always produces both the APK and the App Bundle.
 Copies go to `releases/` in the project (or your output folder), and earlier
@@ -188,6 +193,7 @@ be paired from the **Connected Devices** page. Uninstalling always asks first.
 | Invalid Android SDK path | The folder needs `tools/` or `bin/` from the command line tools |
 | Build tools missing | Dependencies → Install, and read the licence shown |
 | Wrong keystore password | Signing Keys → Forget Saved Passwords, then Verify |
+| `minSdkVersion 21 cannot be smaller than version 24` | Set the minimum Android API level to 24 on the project's Android Features tab |
 | Gradle failure | Expand the build output; export the log from Build History |
 | Browser address bar in the app | Verify asset links, including the Play fingerprint |
 | Device "unauthorized" | Unlock the phone and accept the debugging prompt |

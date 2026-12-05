@@ -104,7 +104,10 @@ pub struct Keytool {
 impl Keytool {
     fn spec(&self) -> CommandSpec {
         // The JVM ignores LANG for its messages, so force English for parsing.
-        CommandSpec::new(&self.program).arg("-J-Duser.language=en")
+        // Without a UTF-8 locale it also turns non-ASCII file names into "?".
+        CommandSpec::new(&self.program)
+            .arg("-J-Duser.language=en")
+            .env("LC_ALL", "C.UTF-8")
     }
 
     fn run(&self, spec: CommandSpec, what: &str) -> Result<Captured> {

@@ -191,6 +191,10 @@ fn generates_updates_and_builds_a_project() {
     assert_eq!(loaded.str("orientation"), "portrait");
     assert_eq!(loaded.version_name(), "2.3.4");
     assert_eq!(loaded.version_code(), 7);
+    assert_eq!(
+        loaded.number("minSdkVersion"),
+        Some(workflow::MIN_SDK_VERSION)
+    );
     assert_eq!(loaded.key_path(), Some(key));
     assert!(project.join("app/build.gradle").is_file());
     let gradle = std::fs::read_to_string(project.join("app/build.gradle")).unwrap();

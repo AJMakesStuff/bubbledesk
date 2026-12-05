@@ -498,6 +498,15 @@ fn writable(dir: &Path) -> bool {
 
 /// Plan `npm install -g @bubblewrap/cli`, never with elevated privileges.
 pub fn plan_install(npm: &Path, global_prefix: &Path, local_prefix: &Path) -> InstallPlan {
+    plan_install_with(npm, global_prefix, local_prefix, writable)
+}
+
+fn plan_install_with(
+    npm: &Path,
+    global_prefix: &Path,
+    local_prefix: &Path,
+    writable: impl Fn(&Path) -> bool,
+) -> InstallPlan {
     let command = CommandSpec::new(npm).args(["install", "-g"]);
     let modules = global_prefix.join("lib/node_modules");
     if writable(&modules) && writable(&global_prefix.join("bin")) {
@@ -600,15 +609,29 @@ mod tests {
         assert!(tmp.path().join("config.json.bak").exists());
     }
 
+    // Permissions are faked: CI runs as root, which may write almost anywhere.
     #[test]
     fn installs_locally_when_the_global_prefix_is_read_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let local = tmp.path().join("local");
-        let ok = plan_install(Path::new("npm"), tmp.path(), &local);
+        let (npm, global, local) = (
+            Path::new("npm"),
+            Path::new("/usr"),
+            Path::new("/home/u/npm"),
+        );
+        let ok = plan_install_with(npm, global, local, |_| true);
         assert!(ok.local_prefix.is_none());
-        let ro = plan_install(Path::new("npm"), Path::new("/proc"), &local);
-        assert_eq!(ro.local_prefix.as_deref(), Some(local.as_path()));
-        assert!(!ro.command.preview().contains("sudo"));
-        assert!(ro.command.args.contains(&"--prefix".to_string()));
+        assert!(!ok.command.args.contains(&"--prefix".to_string()));
+        // Either global folder being read only is enough.
+        for read_only in ["/usr/lib/node_modules", "/usr/bin"] {
+            let plan = plan_install_with(npm, global, local, |d| d != Path::new(read_only));
+            assert_eq!(plan.local_prefix.as_deref(), Some(local));
+            assert!(!plan.command.preview().contains("sudo"));
+            assert!(plan.command.args.contains(&"--prefix".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_folder_still_to_be_created_is_as_writable_as_its_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(writable(&tmp.path().join("not/yet/there")));
     }
 }
