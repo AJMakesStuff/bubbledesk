@@ -92,10 +92,9 @@ BubbleDesk for your user lives in `~/.local/share/bubbledesk`.
 | Arch | `cd packaging/arch && makepkg` | `sudo pacman -U bubbledesk-*.pkg.tar.zst` |
 | AppImage | `make build && packaging/appimage/build.sh` | run the file |
 
-The AppImage script needs `linuxdeploy` and `linuxdeploy-plugin-gtk`. It is not
-part of the release workflow. Pushing a `v*` tag runs
-`.github/workflows/release.yml`, which builds the RPM, DEB and
-binary archive and attaches them to a GitHub release.
+The AppImage script needs `linuxdeploy` and `linuxdeploy-plugin-gtk`. Pushing a
+`v*` tag runs `.github/workflows/release.yml`, which builds the RPM, DEB,
+AppImage and binary archive and attaches them to a GitHub release.
 
 Never run BubbleDesk itself as root.
 
