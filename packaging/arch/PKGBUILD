@@ -1,0 +1,29 @@
+# Maintainer: BubbleDesk contributors
+# Builds from the surrounding checkout: run `makepkg` in this directory.
+pkgname=bubbledesk
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Package Progressive Web Apps as Android apps with Bubblewrap'
+arch=('x86_64' 'aarch64')
+license=('Apache-2.0')
+depends=('gtk4' 'libadwaita' 'dbus' 'nodejs' 'npm')
+makedepends=('cargo' 'make' 'pkgconf')
+optdepends=('android-tools: install apps on devices'
+            'xdg-utils: open folders and links')
+options=('!lto')
+source=()
+
+build() {
+  cd "$startdir/../.."
+  cargo build --release --locked
+}
+
+check() {
+  cd "$startdir/../.."
+  cargo test --release --locked --lib
+}
+
+package() {
+  cd "$startdir/../.."
+  make install DESTDIR="$pkgdir" PREFIX=/usr
+}

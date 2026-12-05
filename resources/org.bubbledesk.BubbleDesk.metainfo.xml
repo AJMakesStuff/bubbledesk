@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.bubbledesk.BubbleDesk</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>BubbleDesk</name>
+  <summary>Package Progressive Web Apps as Android apps</summary>
+  <developer id="org.bubbledesk">
+    <name>BubbleDesk contributors</name>
+  </developer>
+  <description>
+    <p>
+      BubbleDesk is a graphical interface for Google's Bubblewrap command line tool.
+      It creates, configures, builds and signs Trusted Web Activity Android projects
+      for your website.
+    </p>
+    <ul>
+      <li>Discover and check a web app manifest</li>
+      <li>Create projects with a guided wizard</li>
+      <li>Build signed APKs and Android App Bundles</li>
+      <li>Manage signing keys and Digital Asset Links</li>
+      <li>Install builds on devices with ADB</li>
+    </ul>
+    <p>Node.js, Bubblewrap, JDK 17 and the Android SDK are installed separately.</p>
+  </description>
+  <launchable type="desktop-id">org.bubbledesk.BubbleDesk.desktop</launchable>
+  <provides>
+    <binary>bubbledesk</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-05"/>
+  </releases>
+</component>

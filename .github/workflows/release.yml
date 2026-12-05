@@ -1,0 +1,104 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y build-essential curl git ca-certificates pkg-config \
+            libgtk-4-dev libadwaita-1-dev libdbus-1-dev openjdk-17-jdk-headless
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  deb-and-binary:
+    needs: check
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y build-essential curl git ca-certificates pkg-config \
+            libgtk-4-dev libadwaita-1-dev libdbus-1-dev
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: make build
+      - run: packaging/deb/build.sh
+      - name: Standalone binary
+        run: tar -czf "dist/bubbledesk-linux-$(uname -m).tar.gz" -C target/release bubbledesk -C ../.. LICENSE README.md Makefile resources
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-and-binary
+          path: dist/*
+
+  rpm:
+    needs: check
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install build dependencies
+        run: dnf install -y cargo rust gcc make rpm-build tar gzip git gtk4-devel libadwaita-devel dbus-devel
+      - uses: actions/checkout@v4
+      - run: packaging/rpm/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: dist/*.rpm
+
+  arch:
+    needs: check
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm cargo gtk4 libadwaita dbus pkgconf git nodejs npm
+      - uses: actions/checkout@v4
+      - name: Build package
+        run: |
+          useradd -m builder
+          chown -R builder .
+          cd packaging/arch
+          su builder -c 'makepkg --noconfirm'
+          mkdir -p ../../dist
+          cp ./*.pkg.tar.zst ../../dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: dist/*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [deb-and-binary, rpm, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach packages to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum ./* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --generate-notes \
+            || gh release upload "$GITHUB_REF_NAME" ./* --repo "$GITHUB_REPOSITORY" --clobber

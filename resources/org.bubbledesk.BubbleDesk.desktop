@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=BubbleDesk
+GenericName=PWA to Android App Builder
+Comment=Package Progressive Web Apps as Android apps with Bubblewrap
+Exec=bubbledesk
+Icon=org.bubbledesk.BubbleDesk
+Terminal=false
+Categories=Development;
+Keywords=PWA;Android;TWA;Bubblewrap;APK;AAB;
+StartupNotify=true
