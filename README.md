@@ -94,7 +94,7 @@ BubbleDesk for your user lives in `~/.local/share/bubbledesk`.
 
 The AppImage script needs `linuxdeploy` and `linuxdeploy-plugin-gtk`. It is not
 part of the release workflow. Pushing a `v*` tag runs
-`.github/workflows/release.yml`, which builds the RPM, DEB, Arch package and
+`.github/workflows/release.yml`, which builds the RPM, DEB and
 binary archive and attaches them to a GitHub release.
 
 Never run BubbleDesk itself as root.

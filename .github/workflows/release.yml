@@ -62,30 +62,9 @@ jobs:
           name: rpm
           path: dist/*.rpm
 
-  arch:
-    needs: check
-    runs-on: ubuntu-latest
-    container: archlinux:base-devel
-    steps:
-      - name: Install build dependencies
-        run: pacman -Syu --noconfirm cargo gtk4 libadwaita dbus pkgconf git nodejs npm
-      - uses: actions/checkout@v4
-      - name: Build package
-        run: |
-          useradd -m builder
-          chown -R builder .
-          cd packaging/arch
-          su builder -c 'makepkg --noconfirm'
-          mkdir -p ../../dist
-          cp ./*.pkg.tar.zst ../../dist/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: arch
-          path: dist/*
-
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [deb-and-binary, rpm, arch]
+    needs: [deb-and-binary, rpm]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -8,5 +8,8 @@ mkdir -p "$top/SOURCES" dist
 tar --exclude=./target --exclude=./dist --exclude=./.git \
     --transform "s,^\.,bubbledesk-$version," \
     -czf "$top/SOURCES/bubbledesk-$version.tar.gz" .
-rpmbuild --define "_topdir $top" -bb packaging/rpm/bubbledesk.spec "$@"
+# Name the file without the release number and distro tag (e.g. -1.fc45).
+rpmbuild --define "_topdir $top" \
+    --define '_build_name_fmt %%{ARCH}/%%{NAME}-%%{VERSION}.%%{ARCH}.rpm' \
+    -bb packaging/rpm/bubbledesk.spec "$@"
 cp "$top"/RPMS/*/*.rpm dist/
