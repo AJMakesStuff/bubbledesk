@@ -54,11 +54,14 @@ pub fn install_bubblewrap(app: &Rc<App>) {
         return;
     };
     let local = app.dirs.npm_prefix();
-    let env = app.settings.borrow().custom_env.clone();
+    let env = dependencies::node_env(
+        &app.settings.borrow().custom_env,
+        app.tools.borrow().node.as_deref(),
+    );
     let app2 = app.clone();
     widgets::background(
         move || {
-            let prefix = dependencies::npm_global_prefix(&npm)?;
+            let prefix = dependencies::npm_global_prefix(&npm, &env)?;
             let mut plan = dependencies::plan_install(&npm, &prefix, &local);
             plan.command.env = env;
             anyhow::Ok(plan)
@@ -125,11 +128,12 @@ fn check_updates(app: &Rc<App>) {
         app.toast("npm is required to check for updates");
         return;
     };
+    let env = dependencies::node_env(&app.settings.borrow().custom_env, tools.node.as_deref());
     drop(tools);
     app.toast("Asking the npm registry…");
     let app = app.clone();
     widgets::background(
-        move || dependencies::latest_version(&npm),
+        move || dependencies::latest_version(&npm, &env),
         move |result| match result {
             Err(e) => widgets::error(&app, "Update check failed", &format!("{e:#}")),
             Ok(latest) if current.as_deref() == Some(latest.as_str()) => {
@@ -402,8 +406,8 @@ pub fn page(app: &Rc<App>) -> gtk::Widget {
     let a = app.clone();
     let refresh = widgets::button("Re-run Diagnostics", "", move || {
         a.tools_ready.set(false);
-        a.reload();
         a.refresh_tools(|| {});
+        a.reload();
     });
     refresh.add_css_class("suggested-action");
     flow.append(&refresh);

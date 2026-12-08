@@ -23,6 +23,7 @@
     </ul>
     <p>Node.js, Bubblewrap, JDK 17 and the Android SDK are installed separately.</p>
   </description>
+  <url type="homepage">https://github.com/AJMakesStuff/bubbledesk</url>
   <launchable type="desktop-id">org.bubbledesk.BubbleDesk.desktop</launchable>
   <provides>
     <binary>bubbledesk</binary>

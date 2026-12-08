@@ -200,6 +200,14 @@ fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// Whether a file name is that of a keystore.
+pub fn is_key_file(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_lowercase();
+    [".keystore", ".jks", ".p12", ".pfx"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
 /// Source files of a project: no build products and never any signing key.
 fn project_files(root: &Path) -> Result<Vec<PathBuf>> {
     fn visit(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -210,24 +218,21 @@ fn project_files(root: &Path) -> Result<Vec<PathBuf>> {
             let kind = entry.file_type()?;
             let relative = path.strip_prefix(root)?.to_path_buf();
             if kind.is_dir() {
-                let skip = matches!(name.as_str(), "build" | ".gradle" | "releases")
+                // Only the build folders: a Java package may be named "build".
+                let skip = name == ".gradle"
+                    || ["build", "app/build", "releases"]
+                        .iter()
+                        .any(|d| relative == Path::new(d))
                     || relative == Path::new(APP_DIR).join("backups");
                 if !skip {
                     visit(root, &path, out)?;
                 }
             } else if kind.is_file() {
                 let lower = name.to_lowercase();
-                let excluded = [
-                    ".keystore",
-                    ".jks",
-                    ".p12",
-                    ".pfx",
-                    ".apk",
-                    ".aab",
-                    ".idsig",
-                ]
-                .iter()
-                .any(|e| lower.ends_with(e))
+                let excluded = is_key_file(&path)
+                    || [".apk", ".aab", ".idsig"]
+                        .iter()
+                        .any(|e| lower.ends_with(e))
                     || lower == "local.properties";
                 if !excluded {
                     out.push(relative);
@@ -248,7 +253,8 @@ pub fn duplicate(source: &Path, target: &Path) -> Result<()> {
     if target.exists() && std::fs::read_dir(target)?.next().is_some() {
         bail!("{} is not empty.", target.display());
     }
-    if target.starts_with(source) {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if real(target).starts_with(real(source)) {
         bail!("Choose a folder outside the original project.");
     }
     let original = TwaProject::load(source)?;
@@ -273,10 +279,27 @@ pub fn export_zip(source: &Path, target: &Path) -> Result<()> {
     if target.exists() {
         bail!("{} already exists.", target.display());
     }
+    write_zip(source, target, &[target])
+}
+
+/// Like [`export_zip`], replacing `target` only once the new archive is complete.
+pub fn export_zip_replacing(source: &Path, target: &Path) -> Result<()> {
+    if is_key_file(target) {
+        bail!("{} is a signing key and is not replaced.", target.display());
+    }
+    let tmp = target.with_file_name(format!(".bubbledesk-export-{}.tmp", new_id()));
+    write_zip(source, &tmp, &[&tmp, target])
+        .and_then(|_| Ok(std::fs::rename(&tmp, target)?))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+}
+
+fn write_zip(source: &Path, output: &Path, skip: &[&Path]) -> Result<()> {
     let files = project_files(source)?;
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(target)?);
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(output)?);
     for relative in files {
-        if source.join(&relative) == target {
+        if skip.contains(&source.join(&relative).as_path()) {
             continue;
         }
         let executable = relative.file_name().is_some_and(|n| n == "gradlew");
@@ -308,11 +331,18 @@ pub fn delete_files(dir: &Path) -> Result<()> {
                 if e.file_type().is_ok_and(|t| t.is_dir()) {
                     has_key(&e.path())
                 } else {
-                    name.ends_with(".keystore") || name.ends_with(".jks")
+                    is_key_file(Path::new(&name))
                 }
             })
     }
-    if has_key(dir) {
+    // The configured key counts whatever it is called.
+    let configured_inside = TwaProject::load(dir)
+        .ok()
+        .and_then(|p| p.key_path())
+        .and_then(|k| std::fs::canonicalize(k).ok())
+        .zip(std::fs::canonicalize(dir).ok())
+        .is_some_and(|(key, dir)| key.starts_with(dir));
+    if configured_inside || has_key(dir) {
         bail!("This folder contains a signing key. Move the key somewhere safe first; BubbleDesk never deletes signing keys.");
     }
     std::fs::remove_dir_all(dir)?;
@@ -382,6 +412,16 @@ mod tests {
             .collect();
         assert!(names.contains(&"twa-manifest.json".to_string()));
         assert!(!names.iter().any(|n| n.contains("keystore")), "{names:?}");
+
+        std::fs::create_dir_all(src.join("app/src/main/java/com/build")).unwrap();
+        std::fs::write(src.join("app/src/main/java/com/build/A.java"), "a").unwrap();
+        std::fs::write(&zip, "previous").unwrap();
+        export_zip_replacing(&src, &zip).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        assert!(archive
+            .by_name("app/src/main/java/com/build/A.java")
+            .is_ok());
+        assert!(export_zip_replacing(&src, &src.join("android.keystore")).is_err());
 
         assert!(delete_files(&src).is_err(), "contains a key");
         delete_files(&dst).unwrap();

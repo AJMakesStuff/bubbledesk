@@ -171,6 +171,14 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
             a.show(Page::Dependencies)
         }));
         env.add(&row);
+    } else if !app.scanning() {
+        let row = widgets::row("Dependencies not checked yet", "");
+        let a = app.clone();
+        row.add_suffix(&widgets::button("Check", "", move || {
+            a.refresh_tools(|| {});
+            a.reload();
+        }));
+        env.add(&row);
     } else {
         let row = widgets::row("Checking dependencies…", "");
         let spinner = gtk::Spinner::new();

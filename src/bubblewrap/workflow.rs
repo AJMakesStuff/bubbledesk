@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::cli::{Bubblewrap, BuildOptions};
 use super::iconserver::IconServer;
-use super::project::{ProjectMeta, TwaProject, ICON_FIELDS};
+use super::project::{TwaProject, ICON_FIELDS};
 use super::prompts::{Answer, PromptKind, PromptResponder};
 use super::runner::{run_pty, CommandSpec, RunContext};
 use super::validation;
@@ -56,49 +56,48 @@ fn run_checked(
     Ok(())
 }
 
-/// Copy local icons into the project and return the server that publishes them.
-fn serve_local_icons(project: &TwaProject) -> Result<(Option<IconServer>, ProjectMeta)> {
-    let meta = project.meta();
-    if meta.local_icons.is_empty() {
-        return Ok((None, meta));
-    }
+/// The server that publishes the project's local icons, if it uses any.
+fn serve_local_icons(project: &TwaProject) -> Result<Option<IconServer>> {
     let mut files = BTreeMap::new();
-    for name in meta.local_icons.values() {
-        let path = crate::util::safe_join(&project.icons_dir(), name)?;
+    for (name, path) in ICON_FIELDS.iter().filter_map(|f| project.local_icon(f)) {
         if !path.is_file() {
             bail!("The local icon {} is missing.", path.display());
         }
-        files.insert(name.clone(), path);
+        files.insert(name, path);
     }
-    Ok((Some(IconServer::start(files)?), meta))
+    if files.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(IconServer::start(files)?))
 }
 
-/// Copy a user selected image into the project and remember it for `field`.
+/// Copy a user selected image into the project. The name depends on the content,
+/// so choosing another image changes the manifest and regenerates the project.
 pub fn adopt_local_icon(project: &TwaProject, field: &str, source: &Path) -> Result<String> {
     crate::pwa::manifest::check_icon_file(source)?;
-    let ext = source
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("png")
-        .to_lowercase();
-    let name = format!("{field}.{ext}");
+    let ext = match image::ImageReader::open(source)?
+        .with_guessed_format()?
+        .format()
+    {
+        Some(image::ImageFormat::Jpeg) => "jpg",
+        _ => "png",
+    };
+    let hash = crate::util::sha256_file(source)?;
+    let name = format!("{field}-{}.{ext}", &hash[..8]);
     std::fs::create_dir_all(project.icons_dir())?;
     let target = project.icons_dir().join(&name);
     if source != target {
         std::fs::copy(source, &target)
             .with_context(|| format!("cannot copy {}", source.display()))?;
     }
-    let mut meta = project.meta();
-    meta.local_icons.insert(field.to_string(), name.clone());
-    project.save_meta(&meta)?;
     Ok(name)
 }
 
 /// Point local icon fields at the running server.
-fn point_icons_at(project: &mut TwaProject, server: &IconServer, meta: &ProjectMeta) {
+fn point_icons_at(project: &mut TwaProject, server: &IconServer) {
     for field in ICON_FIELDS {
-        if let Some(name) = meta.local_icons.get(field) {
-            project.set_str(field, &server.url(name));
+        if let Some((name, _)) = project.local_icon(field) {
+            project.set_str(field, &server.url(&name));
         }
     }
 }
@@ -108,9 +107,9 @@ pub fn update_project(bw: &Bubblewrap, dir: &Path, ctx: &RunContext) -> Result<(
     let mut project = TwaProject::load(dir)?;
     ctx.step("Backing up configuration");
     project.backup()?;
-    let (server, meta) = serve_local_icons(&project)?;
+    let server = serve_local_icons(&project)?;
     if let Some(server) = &server {
-        point_icons_at(&mut project, server, &meta);
+        point_icons_at(&mut project, server);
         project.save()?;
     }
     ctx.step("Regenerating the Android project");
@@ -141,7 +140,7 @@ pub fn generate_project(bw: &Bubblewrap, new: &NewProject, ctx: &RunContext) -> 
     }
     std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
 
-    let staging = TwaProject {
+    let mut staging = TwaProject {
         dir: dir.clone(),
         json: Map::new(),
     };
@@ -149,10 +148,11 @@ pub fn generate_project(bw: &Bubblewrap, new: &NewProject, ctx: &RunContext) -> 
     for (field, source) in &new.icons {
         if let IconSource::File(path) = source {
             let name = adopt_local_icon(&staging, field, path)?;
+            staging.set_str(field, &format!("http://127.0.0.1/{name}"));
             local.insert(field.clone(), name);
         }
     }
-    let (server, meta) = serve_local_icons(&staging)?;
+    let server = serve_local_icons(&staging)?;
     let icon_url = |field: &str| -> Option<String> {
         match new.icons.get(field) {
             Some(IconSource::Url(u)) => Some(u.clone()),
@@ -242,7 +242,6 @@ pub fn generate_project(bw: &Bubblewrap, new: &NewProject, ctx: &RunContext) -> 
         );
     }
     project.save()?;
-    project.save_meta(&meta)?;
     drop(server);
     update_project(bw, dir, ctx)
 }

@@ -7,18 +7,31 @@ use sha2::{Digest, Sha256};
 
 /// Write a file through a temporary sibling so a crash never leaves it truncated.
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    // Replace what a symlink points at, not the link itself.
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
     let parent = path.parent().context("path has no parent directory")?;
     std::fs::create_dir_all(parent)
         .with_context(|| format!("cannot create {}", parent.display()))?;
     let name = path.file_name().context("path has no file name")?;
     let tmp = parent.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}-{}.tmp",
         name.to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&tmp, data).with_context(|| format!("cannot write {}", path.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))?;
-    Ok(())
+    let write = || -> Result<()> {
+        std::fs::write(&tmp, data).with_context(|| format!("cannot write {}", path.display()))?;
+        if let Ok(old) = std::fs::metadata(path) {
+            std::fs::set_permissions(&tmp, old.permissions())?;
+        }
+        std::fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 pub fn sha256_file(path: &Path) -> Result<String> {
@@ -50,7 +63,9 @@ pub fn human_size(bytes: u64) -> String {
 
 /// A destination that does not exist yet: `app.apk`, `app (2).apk`, ...
 pub fn unused_path(wanted: &Path) -> PathBuf {
-    if !wanted.exists() {
+    // A dangling symlink is taken too: copying would write through it.
+    let taken = |p: &Path| p.symlink_metadata().is_ok();
+    if !taken(wanted) {
         return wanted.to_path_buf();
     }
     let stem = wanted
@@ -63,7 +78,7 @@ pub fn unused_path(wanted: &Path) -> PathBuf {
         .unwrap_or_default();
     (2..)
         .map(|n| wanted.with_file_name(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
+        .find(|p| !taken(p))
         .expect("an unused file name always exists")
 }
 
@@ -79,11 +94,19 @@ pub fn safe_file_name(name: &str) -> String {
             }
         })
         .collect();
-    let cleaned = cleaned.trim().trim_matches('.').trim();
-    if cleaned.is_empty() {
+    // File names are limited in bytes, and callers combine several of these.
+    let mut short = String::new();
+    for c in cleaned.trim().trim_matches('.').trim().chars().take(80) {
+        if short.len() + c.len_utf8() > 100 {
+            break;
+        }
+        short.push(c);
+    }
+    let short = short.trim_end();
+    if short.is_empty() {
         "app".to_string()
     } else {
-        cleaned.chars().take(80).collect()
+        short.to_string()
     }
 }
 
@@ -322,6 +345,28 @@ mod tests {
         assert!(safe_join(Path::new("/tmp"), "../etc/passwd").is_err());
         assert!(safe_join(Path::new("/tmp"), "/etc/passwd").is_err());
         assert_eq!(safe_file_name("../a/b"), "-a-b");
+    }
+
+    #[test]
+    fn long_names_stay_within_file_system_limits() {
+        let long = safe_file_name(&"日".repeat(200));
+        assert!(long.len() <= 100 && !long.is_empty(), "{}", long.len());
+        assert_eq!(safe_file_name(&"a".repeat(200)).len(), 80);
+    }
+
+    #[test]
+    fn atomic_write_keeps_links_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.json");
+        let link = dir.path().join("link.json");
+        std::fs::write(&real, "old").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        atomic_write(&link, b"new").unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
+        assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

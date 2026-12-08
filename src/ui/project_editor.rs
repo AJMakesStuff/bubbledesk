@@ -9,7 +9,7 @@ use adw::prelude::*;
 use serde_json::Value;
 
 use bubbledesk::bubblewrap::cli::{Bubblewrap, BuildOptions};
-use bubbledesk::bubblewrap::project::{parse_manifest, TwaProject};
+use bubbledesk::bubblewrap::project::{merge_edits, parse_manifest, TwaProject, ICON_FIELDS};
 use bubbledesk::bubblewrap::runner::{self, CommandSpec};
 use bubbledesk::bubblewrap::validation;
 use bubbledesk::bubblewrap::workflow;
@@ -67,10 +67,16 @@ impl Editor {
     }
 
     fn save(&self) -> bool {
-        let result = self.project.borrow().save();
-        match result {
+        let mut saved = self.project.borrow().clone();
+        // Bubblewrap or another tab may have changed the file since editing
+        // started; only the edited properties are written over it.
+        if let Ok(disk) = TwaProject::load(&saved.dir) {
+            saved.json = merge_edits(&self.draft.base.borrow(), &saved.json, &disk.json);
+        }
+        match saved.save() {
             Ok(()) => {
-                *self.draft.base.borrow_mut() = self.project.borrow().json.clone();
+                *self.draft.base.borrow_mut() = saved.json.clone();
+                self.project.borrow_mut().json = saved.json;
                 self.app.toast("Configuration saved");
                 true
             }
@@ -722,10 +728,7 @@ fn export(editor: &Editor) {
         widgets::background(
             move || {
                 // The save dialog already asked before replacing.
-                if target.is_file() {
-                    std::fs::remove_file(&target)?;
-                }
-                projects::export_zip(&source, &target)?;
+                projects::export_zip_replacing(&source, &target)?;
                 anyhow::Ok(target)
             },
             move |result| match result {
@@ -762,6 +765,18 @@ fn remove_project(editor: &Editor) {
         },
         move || {
             if d.is_active() {
+                if e.app.job.borrow().as_ref().is_some_and(|j| j.is_running()) {
+                    return Err("Wait for the running task to finish first.".into());
+                }
+                let holds_key = e
+                    .app
+                    .keys
+                    .borrow()
+                    .iter()
+                    .any(|k| k.path.starts_with(&dir) && k.path.is_file());
+                if holds_key {
+                    return Err("This folder contains a signing key listed in BubbleDesk. Move it somewhere safe first.".into());
+                }
                 projects::delete_files(&dir).map_err(|err| format!("{err:#}"))?;
             }
             e.discard();
@@ -821,9 +836,8 @@ fn appearance(editor: &Editor, column: &gtk::Box) {
             continue;
         }
         let p = editor.project.borrow();
-        let local = p.meta().local_icons.get(key).cloned();
-        let preview_source = match &local {
-            Some(n) => p.icons_dir().join(n).display().to_string(),
+        let preview_source = match p.local_icon(key) {
+            Some((_, path)) => path.display().to_string(),
             None => p.str(key).to_string(),
         };
         let current = p.str(key).to_string();
@@ -831,13 +845,7 @@ fn appearance(editor: &Editor, column: &gtk::Box) {
         let preview = widgets::app_icon(&preview_source, 32);
         let project = editor.project.clone();
         let row = widgets::entry(&g, title, &current, move |v| {
-            let mut p = project.borrow_mut();
-            // Typing a URL replaces any local file for this icon.
-            let mut meta = p.meta();
-            if meta.local_icons.remove(key).is_some() {
-                let _ = p.save_meta(&meta);
-            }
-            p.set_str(key, v.trim());
+            project.borrow_mut().set_str(key, v.trim());
         });
         row.add_prefix(&preview);
         let e = editor.clone();
@@ -956,14 +964,19 @@ fn refresh_from_manifest(editor: &Editor) {
                         changes.push((key, c));
                     }
                 }
-                let local = e.project.borrow().meta().local_icons;
+                let local: Vec<&str> = {
+                    let p = e.project.borrow();
+                    ICON_FIELDS
+                        .into_iter()
+                        .filter(|f| p.local_icon(f).is_some())
+                        .collect()
+                };
                 for (key, purpose, size) in [
                     ("iconUrl", "any", 512),
                     ("maskableIconUrl", "maskable", 512),
                     ("monochromeIconUrl", "monochrome", 48),
                 ] {
-                    if let (Some(icon), false) =
-                        (m.best_icon(purpose, size), local.contains_key(key))
+                    if let (Some(icon), false) = (m.best_icon(purpose, size), local.contains(&key))
                     {
                         changes.push((key, icon.url.to_string()));
                     }
@@ -1698,11 +1711,19 @@ fn merge(editor: &Editor, bw: &Bubblewrap, dir: &std::path::Path) {
             }
             let mut after = TwaProject::load(&before.dir)?;
             after.restore_unknown(&before.json, &known);
+            // Chosen local images are not replaced by the website's icons.
+            for field in ICON_FIELDS {
+                if before.local_icon(field).is_some() {
+                    after.set_str(field, before.str(field));
+                }
+            }
             after.save()
         },
-        move |app, result, _| {
+        move |app, result, report| {
             if let Err(err) = result {
-                widgets::error(app, "Merge failed", &format!("{err:#}"));
+                if !report.cancelled {
+                    widgets::error(app, "Merge failed", &format!("{err:#}"));
+                }
             }
             e.discard();
             app.reload();

@@ -187,11 +187,17 @@ pub enum Answer {
 pub struct PromptResponder<F: FnMut(PromptKind) -> Answer> {
     policy: F,
     last: Option<(PromptKind, String, bool)>,
+    /// A question whose answer was rejected; the user is correcting it.
+    correcting: Option<(PromptKind, String)>,
 }
 
 impl<F: FnMut(PromptKind) -> Answer> PromptResponder<F> {
     pub fn new(policy: F) -> Self {
-        Self { policy, last: None }
+        Self {
+            policy,
+            last: None,
+            correcting: None,
+        }
     }
 }
 
@@ -215,7 +221,17 @@ impl<F: FnMut(PromptKind) -> Answer> Responder for PromptResponder<F> {
         {
             return;
         }
+        let question = (key.0, key.1.clone());
         self.last = Some(key);
+        if prompt.error.is_some() {
+            self.correcting = Some(question);
+        } else if self.correcting.as_ref() == Some(&question) {
+            // The complaint disappears while they type. Answering now would
+            // splice the automatic answer into theirs.
+            return;
+        } else {
+            self.correcting = None;
+        }
         let answer = if prompt.error.is_some() {
             Answer::AskUser
         } else {
@@ -292,6 +308,27 @@ mod tests {
         assert_eq!(events.load(std::sync::atomic::Ordering::SeqCst), 1);
         let answered = screen("? Something brand new? Yes\nworking\n");
         assert!(detect(answered.screen()).is_none());
+    }
+
+    #[test]
+    fn never_answers_over_a_correction_in_progress() {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = asked.clone();
+        let ctx = RunContext::new(move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut policy_calls = 0;
+        let mut responder = PromptResponder::new(|_| {
+            policy_calls += 1;
+            Answer::AskUser
+        });
+        let rejected = screen("? Application ID: bad\n>> invalid\u{1b}[A");
+        responder.respond(screen("? Application ID: ").screen(), &ctx);
+        responder.respond(rejected.screen(), &ctx);
+        responder.respond(screen("? Application ID: ba").screen(), &ctx);
+        responder.respond(rejected.screen(), &ctx);
+        assert_eq!(policy_calls, 1);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     #[test]

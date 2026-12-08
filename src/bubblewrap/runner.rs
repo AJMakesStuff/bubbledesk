@@ -194,14 +194,25 @@ pub fn capture(spec: &CommandSpec, timeout: Duration) -> Result<Captured> {
     let mut child = cmd
         .spawn()
         .with_context(|| format!("cannot start {}", spec.program.display()))?;
+    // Output is collected as it arrives; the channel disconnects at end of file.
     let drain = |mut r: Box<dyn Read + Send>| {
-        let (tx, rx) = mpsc::channel();
+        let (done, finished) = mpsc::channel::<()>();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let sink = output.clone();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = r.read_to_end(&mut buf);
-            let _ = tx.send(buf);
+            let _done = done;
+            let mut buf = [0u8; 4096];
+            loop {
+                match r.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => sink
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .extend_from_slice(&buf[..n]),
+                }
+            }
         });
-        rx
+        (output, finished)
     };
     let out = drain(Box::new(child.stdout.take().context("no stdout")?));
     let err = drain(Box::new(child.stderr.take().context("no stderr")?));
@@ -218,8 +229,9 @@ pub fn capture(spec: &CommandSpec, timeout: Duration) -> Result<Captured> {
         std::thread::sleep(Duration::from_millis(20));
     };
     // A background grandchild may keep the pipes open; do not wait forever.
-    let read = |rx: mpsc::Receiver<Vec<u8>>| {
-        let bytes = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    let read = |(output, finished): (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>)| {
+        let _ = finished.recv_timeout(Duration::from_secs(2));
+        let bytes = output.lock().unwrap_or_else(|e| e.into_inner());
         String::from_utf8_lossy(&bytes).into_owned()
     };
     let redactor = spec.redactor();
@@ -420,6 +432,12 @@ mod tests {
             (3, "out", "err")
         );
         assert!(c.require_success("thing").is_err());
+    }
+
+    #[test]
+    fn keeps_output_when_a_background_process_holds_the_pipe() {
+        let c = capture(&sh("echo early; sleep 5 &"), Duration::from_secs(10)).unwrap();
+        assert_eq!(c.stdout.trim(), "early");
     }
 
     #[test]

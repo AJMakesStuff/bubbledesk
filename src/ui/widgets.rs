@@ -1,8 +1,11 @@
 //! Small building blocks shared by all pages. Row text never uses markup, so
 //! untrusted names from manifests are shown literally.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -528,6 +531,15 @@ pub fn app_icon(source: &str, size: i32) -> gtk::Image {
     image
 }
 
+/// Downloaded icons, so redrawing a list does not fetch them all again.
+const ICON_CACHE_TIME: Duration = Duration::from_secs(300);
+const ICON_CACHE_ENTRIES: usize = 64;
+const ICON_CACHE_MAX_BYTES: usize = 1 << 20;
+
+thread_local! {
+    static ICONS: RefCell<HashMap<String, (Instant, Vec<u8>)>> = RefCell::default();
+}
+
 pub fn load_icon(image: &gtk::Image, source: &str) {
     if source.is_empty() {
         image.set_icon_name(Some("application-x-executable-symbolic"));
@@ -535,10 +547,22 @@ pub fn load_icon(image: &gtk::Image, source: &str) {
     }
     let source = source.to_string();
     let target = image.clone();
+    let remote = source.starts_with("http://") || source.starts_with("https://");
+    let cached = ICONS.with(|c| {
+        c.borrow()
+            .get(&source)
+            .filter(|(when, _)| when.elapsed() < ICON_CACHE_TIME)
+            .map(|(_, bytes)| bytes.clone())
+    });
+    if let Some(bytes) = cached {
+        set_image_bytes(image, bytes);
+        return;
+    }
+    let key = source.clone();
     background(
         move || {
             use bubbledesk::pwa::discovery;
-            if source.starts_with("http://") || source.starts_with("https://") {
+            if remote {
                 discovery::fetch(&source, discovery::MAX_ICON)
                     .ok()
                     .filter(|r| r.status == 200)
@@ -551,7 +575,18 @@ pub fn load_icon(image: &gtk::Image, source: &str) {
             }
         },
         move |bytes| match bytes {
-            Some(b) => set_image_bytes(&target, b),
+            Some(b) => {
+                if remote && b.len() <= ICON_CACHE_MAX_BYTES {
+                    ICONS.with(|c| {
+                        let mut c = c.borrow_mut();
+                        if c.len() >= ICON_CACHE_ENTRIES {
+                            c.clear();
+                        }
+                        c.insert(key, (Instant::now(), b.clone()));
+                    });
+                }
+                set_image_bytes(&target, b)
+            }
             None => target.set_icon_name(Some("image-missing-symbolic")),
         },
     );

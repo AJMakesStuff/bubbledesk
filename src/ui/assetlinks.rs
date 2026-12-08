@@ -148,14 +148,17 @@ pub fn project_tab(app: &Rc<App>, id: &str, column: &gtk::Box) {
     if let Some(key) = project.key_path().filter(|k| k.is_file()) {
         let (a, i) = (app.clone(), id.to_string());
         let alias = project.key_alias().to_string();
-        let existing: Vec<String> = fingerprints.iter().map(|(_, v)| v.clone()).collect();
+        let existing: Vec<String> = fingerprints
+            .iter()
+            .filter_map(|(_, v)| normalize_fingerprint(v).ok())
+            .collect();
         flow.append(&widgets::button(
             "Add Local Key Fingerprint",
             "Read it from the project's keystore",
             move || {
                 let (i, existing) = (i.clone(), existing.clone());
                 signing::inspect(&a, &key, &alias, move |app, info| {
-                    if existing.contains(&info.sha256) {
+                    if normalize_fingerprint(&info.sha256).is_ok_and(|f| existing.contains(&f)) {
                         app.toast("The local key is already listed");
                     } else {
                         change(app, &i, true, info.sha256, LOCAL_NAME.into());

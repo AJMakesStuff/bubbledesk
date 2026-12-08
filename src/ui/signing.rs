@@ -109,8 +109,12 @@ pub fn verify(app: &Rc<App>, path: &Path, alias: &str) {
                 }
                 Err(e) => {
                     // A stored password that no longer works must be re-asked.
-                    if let Some(r) = record_for(&app2, &path2, &alias2) {
-                        let _ = credentials::delete(&r.id);
+                    // Other failures say nothing about the password.
+                    let wrong = ["Incorrect keystore password.", "Incorrect key password."];
+                    if wrong.contains(&e.to_string().as_str()) {
+                        if let Some(r) = record_for(&app2, &path2, &alias2) {
+                            let _ = credentials::delete(&r.id);
+                        }
                     }
                     widgets::error(&app2, "Verification failed", &format!("{e:#}"));
                 }
@@ -503,10 +507,10 @@ fn key_group(app: &Rc<App>, column: &gtk::Box, record: KeyRecord) {
                         build::with_passwords(&a2, &r.path, &r.alias, move |pw| {
                             widgets::background(
                                 move || {
-                                    if target.is_file() {
-                                        std::fs::remove_file(&target)?;
-                                    }
-                                    tool.export_certificate(&r2.path, &r2.alias, &pw.store, &target)
+                                    // The save dialog already asked before replacing.
+                                    tool.export_certificate_replacing(
+                                        &r2.path, &r2.alias, &pw.store, &target,
+                                    )
                                 },
                                 move |result| match result {
                                     Ok(()) => a3.toast("Certificate exported"),

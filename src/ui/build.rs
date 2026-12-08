@@ -168,7 +168,14 @@ fn run(app: &Rc<App>, project_id: &str, passwords: Option<KeyPasswords>, options
     };
     let dir = entry.dir.clone();
     let work_name = name.clone();
-    let work_version = version.clone();
+    // Unsigned packages must not pass for releases.
+    let work_version = if options.skip_signing {
+        format!("{version}-unsigned")
+    } else {
+        version.clone()
+    };
+    // The configuration as it is now; it may be edited while the build runs.
+    let used_config = project.to_text();
     let project_id = project_id.to_string();
     job::run(
         app,
@@ -199,7 +206,7 @@ fn run(app: &Rc<App>, project_id: &str, passwords: Option<KeyPasswords>, options
                 .is_ok()
                 .then_some(log);
             let config = logs.join(format!("{id}.twa-manifest.json"));
-            let config = std::fs::copy(entry.dir.join("twa-manifest.json"), &config)
+            let config = bubbledesk::util::atomic_write(&config, used_config.as_bytes())
                 .is_ok()
                 .then_some(config);
             let mut record = Record {

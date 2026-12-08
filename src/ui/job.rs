@@ -59,7 +59,9 @@ impl Job {
         let mut lines = self.lines.borrow_mut();
         if lines.len() >= MAX_LINES {
             lines.drain(..1000);
-            self.log.buffer().set_text(&lines.join("\n"));
+            self.log
+                .buffer()
+                .set_text(&format!("{}\n", lines.join("\n")));
         }
         lines.push(line.to_string());
         let buffer = self.log.buffer();
@@ -310,11 +312,12 @@ fn answer_prompt(app: &Rc<App>, job: &Rc<Job>, prompt: Prompt) {
     dialog.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
     dialog.set_close_response("terminal");
     let job = job.clone();
+    // Bubblewrap keeps a rejected answer on the line; erase it (Ctrl+U) first.
+    let erase = if prompt.error.is_some() { "\u{15}" } else { "" };
     dialog.connect_response(None, move |_, response| match (response, &input) {
         ("terminal", _) => job.show_terminal(),
         ("yes", Some(input)) => {
-            let mut answer = input.text().to_string();
-            answer.push('\r');
+            let answer = format!("{erase}{}\r", input.text());
             job.send(answer.as_bytes());
         }
         ("yes", None) => job.send(b"y\r"),
@@ -373,8 +376,16 @@ pub fn run<T: Send + 'static>(
     let (result_tx, result_rx) = async_channel::bounded(1);
     let closer = rx.clone();
     std::thread::spawn(move || {
+        // Closes the event channel even if the work panics, so the job ends.
+        struct Close(async_channel::Receiver<Event>);
+        impl Drop for Close {
+            fn drop(&mut self) {
+                self.0.close();
+            }
+        }
+        let close = Close(closer);
         let result = work(&ctx);
-        closer.close();
+        drop(close);
         let _ = result_tx.send_blocking(result);
     });
 

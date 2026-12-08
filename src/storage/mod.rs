@@ -71,10 +71,17 @@ impl AppDirs {
 /// Load JSON, returning the default when the file does not exist. A corrupt
 /// file is set aside rather than silently overwritten.
 pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return T::default();
+    // Bytes, so that a file that is not UTF-8 counts as corrupt, not as absent.
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("bubbledesk: cannot read {}: {err}", path.display());
+            }
+            return T::default();
+        }
     };
-    match serde_json::from_str(&text) {
+    match serde_json::from_slice(&bytes) {
         Ok(value) => value,
         Err(err) => {
             let aside = crate::util::unused_path(&path.with_extension("json.corrupt"));
@@ -188,5 +195,9 @@ mod tests {
         std::fs::write(dirs.settings_file(), "{ broken").unwrap();
         assert_eq!(Settings::load(&dirs).package_prefix, "");
         assert!(dirs.config.join("settings.json.corrupt").exists());
+
+        std::fs::write(dirs.settings_file(), [0xff, 0xfe]).unwrap();
+        Settings::load(&dirs);
+        assert!(!dirs.settings_file().exists(), "set aside, not overwritten");
     }
 }

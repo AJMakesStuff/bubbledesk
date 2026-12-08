@@ -12,8 +12,8 @@ use super::{widgets, App, Page};
 
 /// Icon source for a project: the local file if one was chosen, else the URL.
 pub fn icon_source(project: &TwaProject) -> String {
-    match project.meta().local_icons.get("iconUrl") {
-        Some(name) => project.icons_dir().join(name).display().to_string(),
+    match project.local_icon("iconUrl") {
+        Some((_, path)) => path.display().to_string(),
         None => project.str("iconUrl").to_string(),
     }
 }

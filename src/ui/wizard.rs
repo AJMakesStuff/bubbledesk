@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::cairo;
@@ -187,6 +189,8 @@ enum KeyMode {
 struct Draft {
     site: String,
     manifest_url: String,
+    /// `manifest_url` when it was found from the website, not typed.
+    discovered_url: String,
     project_name: String,
     parent_dir: String,
     manifest: Option<WebManifest>,
@@ -456,6 +460,13 @@ impl Wizard {
         self.root.clone().upcast()
     }
 
+    /// Show what the installed Bubblewrap supports once it has been found.
+    pub fn tools_found(self: &Rc<Self>) {
+        if matches!(self.step.get(), 1 | 3) {
+            self.render();
+        }
+    }
+
     fn go(self: &Rc<Self>, step: usize) {
         self.step.set(step);
         self.render();
@@ -608,7 +619,7 @@ impl Wizard {
         let d = self.draft.borrow().clone();
         let g = widgets::group(column, "Your website", "BubbleDesk looks for the web app manifest linked from the page. You can also enter its URL yourself.");
         let site = self.field(&g, "Website URL", &d.site, |d, v| d.site = v);
-        self.field(
+        let manifest_row = self.field(
             &g,
             "Web app manifest URL (optional)",
             &d.manifest_url,
@@ -619,6 +630,17 @@ impl Wizard {
                 d.manifest_url = v;
             },
         );
+        // A manifest found for the previous website does not apply to a new one.
+        let w = Rc::downgrade(self);
+        site.connect_changed(move |_| {
+            let stale = w.upgrade().is_some_and(|w| {
+                let d = w.draft.borrow();
+                !d.discovered_url.is_empty() && d.manifest_url == d.discovered_url
+            });
+            if stale {
+                manifest_row.set_text("");
+            }
+        });
         let w = self.clone();
         site.connect_entry_activated(move |_| w.load_manifest());
         let flow = widgets::actions(column);
@@ -666,6 +688,8 @@ impl Wizard {
             return;
         }
         app.toast("Looking for the web app manifest…");
+        let found_automatically =
+            d.manifest_url.trim().is_empty() || d.manifest_url == d.discovered_url;
         let w = self.clone();
         widgets::background(
             move || -> anyhow::Result<(WebManifest, url::Url)> {
@@ -703,6 +727,11 @@ impl Wizard {
                             d.site = format!("https://{}", manifest.host());
                         }
                         d.adopt(manifest, &prefix);
+                        d.discovered_url = if found_automatically {
+                            d.manifest_url.clone()
+                        } else {
+                            String::new()
+                        };
                         drop(d);
                         w.render();
                     }
@@ -1273,6 +1302,9 @@ impl Wizard {
         let alias = d.key_alias.clone();
         let key_to_create = new_key.clone();
         let wizard = self.clone();
+        // Set once the new keystore exists and its passwords are known to work.
+        let key_ready = Arc::new(AtomicBool::new(false));
+        let ready = key_ready.clone();
         job::run(
             app,
             "Generating the Android project",
@@ -1286,6 +1318,7 @@ impl Wizard {
                         tool.generate(key, pw)?;
                     }
                     certificate = Some(tool.verify(&key.path, &key.alias, pw)?);
+                    ready.store(true, Ordering::SeqCst);
                 }
                 workflow::generate_project(&bw, &request, ctx)?;
                 Ok(certificate)
@@ -1293,7 +1326,13 @@ impl Wizard {
             move |app, result, report| {
                 // Register a created key even when generation failed later.
                 if let Some((key, pw, remember)) = &new_key {
-                    if key.path.is_file() {
+                    if key_ready.load(Ordering::SeqCst) {
+                        // It exists now, so a retry uses it as an existing key.
+                        {
+                            let mut d = wizard.draft.borrow_mut();
+                            d.key_mode = KeyMode::Existing;
+                            d.new_key = None;
+                        }
                         let id = signing::ensure_record(app, &key.path, &key.alias);
                         if *remember {
                             if let Err(e) = credentials::store(&id, pw) {

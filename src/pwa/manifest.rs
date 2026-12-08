@@ -107,10 +107,18 @@ impl WebManifest {
         }
     }
 
-    /// Host including a non default port.
+    /// Host of the start page including a non default port, as Bubblewrap
+    /// derives it. The manifest itself may be served from elsewhere.
     pub fn host(&self) -> String {
-        let host = self.url.host_str().unwrap_or_default();
-        match self.url.port() {
+        let start = self.str("start_url");
+        let url = self
+            .url
+            .join(if start.is_empty() { "/" } else { start })
+            .ok()
+            .filter(|u| u.host_str().is_some())
+            .unwrap_or_else(|| self.url.clone());
+        let host = url.host_str().unwrap_or_default();
+        match url.port() {
             Some(p) => format!("{host}:{p}"),
             None => host.to_string(),
         }
@@ -138,7 +146,7 @@ pub fn check_icon_file(path: &Path) -> Result<(u32, u32)> {
         bail!("Icons must be square; this one is {w}×{h}.");
     }
     if !(48..=8192).contains(&w) {
-        bail!("Icons should be at least 512×512 pixels; this one is {w}×{h}.");
+        bail!("Icons must be 48 to 8192 pixels wide (512 or more is best); this one is {w}×{h}.");
     }
     Ok((w, h))
 }
@@ -300,6 +308,8 @@ mod tests {
         assert_eq!(m.short_name(), "A very long");
         assert_eq!(m.start_path(), "/pwa/start?x=1");
         assert_eq!(m.host(), "example.com");
+        let elsewhere = manifest(r#"{"start_url":"https://app.example.org:8443/"}"#);
+        assert_eq!(elsewhere.host(), "app.example.org:8443");
         assert!(WebManifest::parse("nonsense", m.url.clone()).is_err());
         assert!(WebManifest::parse("[]", m.url.clone()).is_err());
     }

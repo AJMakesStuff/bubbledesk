@@ -1,11 +1,10 @@
 //! The `twa-manifest.json` of a Bubblewrap project. The file is edited as a
 //! JSON tree so properties unknown to BubbleDesk are always preserved.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha1::{Digest, Sha1};
 
@@ -25,12 +24,23 @@ pub struct TwaProject {
     pub json: Map<String, Value>,
 }
 
-/// Information BubbleDesk keeps next to a project. Never contains secrets.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ProjectMeta {
-    /// Manifest field → file name below `.bubbledesk/icons`.
-    pub local_icons: BTreeMap<String, String>,
+/// Apply what changed between `base` and `edited` on top of `disk`, so saving
+/// an editor does not undo changes made to the file in the meantime.
+pub fn merge_edits(
+    base: &Map<String, Value>,
+    edited: &Map<String, Value>,
+    disk: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut out = disk.clone();
+    for (key, value) in edited {
+        if base.get(key) != Some(value) {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    for key in base.keys().filter(|k| !edited.contains_key(*k)) {
+        out.shift_remove(key);
+    }
+    out
 }
 
 pub fn parse_manifest(text: &str) -> Result<Map<String, Value>> {
@@ -253,6 +263,12 @@ impl TwaProject {
         }
         let dir = self.backup_dir();
         std::fs::create_dir_all(&dir)?;
+        // Several steps of one operation ask for a backup of the same content.
+        if let Some(newest) = self.backups().into_iter().next() {
+            if std::fs::read(&newest).ok() == std::fs::read(&source).ok() {
+                return Ok(Some(newest));
+            }
+        }
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
         let target = crate::util::unused_path(&dir.join(format!("twa-manifest-{stamp}.json")));
         std::fs::copy(&source, &target)?;
@@ -297,11 +313,18 @@ impl TwaProject {
         }
     }
 
-    pub fn meta(&self) -> ProjectMeta {
-        crate::storage::load_json(&self.dir.join(APP_DIR).join("meta.json"))
-    }
-    pub fn save_meta(&self, meta: &ProjectMeta) -> Result<()> {
-        crate::storage::save_json(&self.dir.join(APP_DIR).join("meta.json"), meta)
+    /// The local image behind an icon field: its URL then points at the
+    /// loopback interface and names a file below `.bubbledesk/icons`.
+    pub fn local_icon(&self, field: &str) -> Option<(String, PathBuf)> {
+        let url = url::Url::parse(self.str(field)).ok()?;
+        if url.host_str() != Some("127.0.0.1") {
+            return None;
+        }
+        let name = url.path().strip_prefix('/')?;
+        let ours = name
+            .strip_prefix(field)
+            .is_some_and(|rest| rest.starts_with(['.', '-']));
+        (ours && !name.contains('/')).then(|| (name.to_string(), self.icons_dir().join(name)))
     }
     pub fn icons_dir(&self) -> PathBuf {
         self.dir.join(APP_DIR).join("icons")
@@ -399,6 +422,33 @@ mod tests {
         assert!(rewritten.json.contains_key("somethingFromTheFuture"));
         assert!(!rewritten.json.contains_key("iconUrl"));
         assert_eq!(rewritten.json["signingKey"]["extra"], 1);
+    }
+
+    #[test]
+    fn saving_edits_keeps_changes_made_on_disk() {
+        let map = |v: Value| v.as_object().unwrap().clone();
+        let base = map(serde_json::json!({"name": "a", "gone": 1, "fingerprints": []}));
+        let edited = map(serde_json::json!({"name": "b", "fingerprints": []}));
+        let disk = map(serde_json::json!({"name": "a", "gone": 1, "fingerprints": [1]}));
+        let merged = merge_edits(&base, &edited, &disk);
+        assert_eq!(
+            Value::Object(merged),
+            serde_json::json!({"name": "b", "fingerprints": [1]})
+        );
+    }
+
+    #[test]
+    fn local_icons_are_recognised_by_their_url() {
+        let (_t, mut p) = project();
+        p.set_str("iconUrl", "http://127.0.0.1:4000/iconUrl-ab12.png");
+        assert_eq!(p.local_icon("iconUrl").unwrap().0, "iconUrl-ab12.png");
+        for url in [
+            "https://example.com/iconUrl.png",
+            "http://127.0.0.1:3000/static/logo.png",
+        ] {
+            p.set_str("iconUrl", url);
+            assert!(p.local_icon("iconUrl").is_none(), "{url}");
+        }
     }
 
     #[test]

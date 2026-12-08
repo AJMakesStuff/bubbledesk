@@ -258,6 +258,29 @@ impl Keytool {
     }
 }
 
+impl Keytool {
+    /// Like [`Keytool::export_certificate`], replacing `target` only once the
+    /// certificate has been written, and never replacing a keystore.
+    pub fn export_certificate_replacing(
+        &self,
+        path: &Path,
+        alias: &str,
+        store: &str,
+        target: &Path,
+    ) -> Result<()> {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if real(target) == real(path) || crate::projects::is_key_file(target) {
+            bail!("{} is a signing key and is not replaced.", target.display());
+        }
+        let tmp = target.with_file_name(format!(".{}.pem.tmp", crate::projects::new_id()));
+        self.export_certificate(path, alias, store, &tmp)
+            .and_then(|_| Ok(std::fs::rename(&tmp, target)?))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+    }
+}
+
 /// Copy a keystore without ever replacing an existing file.
 pub fn backup_keystore(source: &Path, directory: &Path) -> Result<PathBuf> {
     let name = source.file_name().context("keystore has no file name")?;
@@ -344,6 +367,10 @@ Certificate[2]:\n\
             assert!(std::fs::read_to_string(cert)
                 .unwrap()
                 .starts_with("-----BEGIN CERTIFICATE"));
+            assert!(tool
+                .export_certificate_replacing(&new.path, "release", &pw.store, &new.path)
+                .is_err());
+            assert!(new.path.is_file(), "the keystore is never replaced");
         }
     }
 }

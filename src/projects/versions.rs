@@ -19,7 +19,7 @@ pub fn bump(version: &str, part: Part) -> String {
         Part::Minor => 1,
         Part::Patch => 2,
     };
-    numbers[index] += 1;
+    numbers[index] = numbers[index].saturating_add(1);
     for n in &mut numbers[index + 1..] {
         *n = 0;
     }

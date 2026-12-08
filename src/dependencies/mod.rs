@@ -126,6 +126,21 @@ pub fn jdk_version(jdk: &Path) -> Option<String> {
         .map(|v| v.trim_matches('"').to_string())
 }
 
+/// `env` with the folder of Node.js first on `PATH`: `npm` is a script that
+/// looks Node up there, which a desktop session may not provide.
+pub fn node_env(env: &BTreeMap<String, String>, node: Option<&Path>) -> BTreeMap<String, String> {
+    let mut env = env.clone();
+    if let Some(dir) = node.and_then(Path::parent) {
+        let base = env
+            .get("PATH")
+            .cloned()
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_default();
+        env.insert("PATH".into(), format!("{}:{base}", dir.display()));
+    }
+    env
+}
+
 fn tool_version(program: &Path, env: &BTreeMap<String, String>) -> Option<String> {
     let mut spec = CommandSpec::new(program).arg("--version");
     spec.env = env.clone();
@@ -181,7 +196,7 @@ pub fn detect(settings: &Settings, dirs: &AppDirs, config_path: &Path) -> Toolch
         let (found, custom) = pick(configured, command, &[home.join(".local/bin")]);
         let version = found
             .as_deref()
-            .and_then(|p| tool_version(p, &settings.custom_env));
+            .and_then(|p| tool_version(p, &node_env(&settings.custom_env, t.node.as_deref())));
         let entry = match &version {
             Some(v) => {
                 let major: u32 = v
@@ -525,22 +540,19 @@ fn plan_install_with(
     }
 }
 
-pub fn npm_global_prefix(npm: &Path) -> Result<PathBuf> {
-    let out = capture(
-        &CommandSpec::new(npm).args(["prefix", "-g"]),
-        Duration::from_secs(30),
-    )?
-    .require_success("npm prefix")?;
+pub fn npm_global_prefix(npm: &Path, env: &BTreeMap<String, String>) -> Result<PathBuf> {
+    let mut spec = CommandSpec::new(npm).args(["prefix", "-g"]);
+    spec.env = env.clone();
+    let out = capture(&spec, Duration::from_secs(30))?.require_success("npm prefix")?;
     Ok(PathBuf::from(out.stdout.trim()))
 }
 
 /// The newest published Bubblewrap version (queries the npm registry).
-pub fn latest_version(npm: &Path) -> Result<String> {
-    let out = capture(
-        &CommandSpec::new(npm).args(["view", PACKAGE, "version"]),
-        Duration::from_secs(45),
-    )?
-    .require_success("Checking the npm registry")?;
+pub fn latest_version(npm: &Path, env: &BTreeMap<String, String>) -> Result<String> {
+    let mut spec = CommandSpec::new(npm).args(["view", PACKAGE, "version"]);
+    spec.env = env.clone();
+    let out =
+        capture(&spec, Duration::from_secs(45))?.require_success("Checking the npm registry")?;
     out.stdout
         .lines()
         .last()

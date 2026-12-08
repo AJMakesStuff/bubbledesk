@@ -80,6 +80,10 @@ pub struct App {
     pub tools: RefCell<Toolchain>,
     /// False until the first dependency scan has finished.
     pub tools_ready: Cell<bool>,
+    /// Dependency scans started, the newest one applied and those still running.
+    scans: Cell<u64>,
+    applied_scan: Cell<u64>,
+    scanning: Cell<u32>,
     pub job: RefCell<Option<Rc<job::Job>>>,
     pub task_button: gtk::Button,
     toasts: adw::ToastOverlay,
@@ -225,6 +229,9 @@ impl App {
             keys: RefCell::new(storage::load_json(&dirs.keys_file())),
             tools: RefCell::default(),
             tools_ready: Cell::new(false),
+            scans: Cell::new(0),
+            applied_scan: Cell::new(0),
+            scanning: Cell::new(0),
             job: RefCell::default(),
             task_button,
             toasts,
@@ -286,14 +293,20 @@ impl App {
                             job.cancel();
                         }
                         let app3 = app2.clone();
-                        // Give the process group a moment to stop.
-                        glib::timeout_add_local_once(
-                            std::time::Duration::from_millis(900),
-                            move || {
-                                app3.save_window_state();
-                                app3.application.quit();
-                            },
-                        );
+                        // Wait for the process group to stop: it is only
+                        // killed forcibly after a few seconds.
+                        let mut ticks = 0;
+                        glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                            ticks += 1;
+                            let running =
+                                app3.job.borrow().as_ref().is_some_and(|j| j.is_running());
+                            if running && ticks < 80 {
+                                return glib::ControlFlow::Continue;
+                            }
+                            app3.save_window_state();
+                            app3.application.quit();
+                            glib::ControlFlow::Break
+                        });
                     },
                 );
                 return glib::Propagation::Stop;
@@ -303,7 +316,6 @@ impl App {
             glib::Propagation::Proceed
         });
 
-        self.show(Page::Dashboard);
         let first_run = !self.settings.borrow().setup_complete;
         if first_run || self.settings.borrow().auto_check_dependencies {
             let app = self.clone();
@@ -313,6 +325,8 @@ impl App {
                 }
             });
         }
+        // After the scan has started, so the page shows it as running.
+        self.show(Page::Dashboard);
     }
 
     fn save_window_state(&self) {
@@ -355,6 +369,11 @@ impl App {
             self.title.set_title(NAVIGATION[index].1);
         }
         self.title.set_subtitle("");
+        // These pages need the tools even when checking at start is turned off.
+        let needs_tools = matches!(page, Page::Dependencies | Page::Create | Page::Project(..));
+        if needs_tools && !self.tools_ready.get() && !self.scanning() {
+            self.refresh_tools(|| {});
+        }
         let widget: gtk::Widget = match page {
             Page::Dashboard => dashboard::build(self),
             Page::Projects => projects::build(self),
@@ -430,17 +449,37 @@ impl App {
         let settings = self.settings.borrow().clone();
         let dirs = self.dirs.clone();
         let app = self.clone();
+        let scan = self.scans.get() + 1;
+        self.scans.set(scan);
+        self.scanning.set(self.scanning.get() + 1);
         widgets::background(
             move || dependencies::detect(&settings, &dirs, &dependencies::bubblewrap_config_path()),
             move |tools| {
-                *app.tools.borrow_mut() = tools;
-                app.tools_ready.set(true);
-                if matches!(app.current_page(), Page::Dashboard | Page::Dependencies) {
-                    app.reload();
+                app.scanning.set(app.scanning.get().saturating_sub(1));
+                // An older scan finishing late must not replace a newer result.
+                if scan > app.applied_scan.get() {
+                    app.applied_scan.set(scan);
+                    *app.tools.borrow_mut() = tools;
+                    let first = !app.tools_ready.replace(true);
+                    match app.current_page() {
+                        Page::Dashboard | Page::Dependencies => app.reload(),
+                        Page::Project(..) if first => app.reload(),
+                        Page::Create if first => {
+                            let wizard = app.wizard.borrow().clone();
+                            if let Some(wizard) = wizard {
+                                wizard.tools_found();
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 then();
             },
         );
+    }
+
+    pub fn scanning(&self) -> bool {
+        self.scanning.get() > 0
     }
 
     /// Run `then` once the dependency scan has happened at least once.

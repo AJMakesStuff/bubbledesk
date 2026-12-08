@@ -87,11 +87,21 @@ impl Adb {
         let spec = CommandSpec::new(&self.program).args(args.iter().copied());
         let out = capture(&spec, Duration::from_secs(seconds))?;
         let text = format!("{}{}", out.stdout, out.stderr);
-        // adb often reports failures with exit code 0.
+        // adb often reports failures with exit code 0. Only these commands are
+        // judged by their text: logs may contain any of these phrases.
+        let reports_in_text = args
+            .iter()
+            .any(|a| matches!(*a, "connect" | "pair" | "install" | "uninstall"));
         let failed = !out.success()
-            || text.contains("Failure [")
-            || text.contains("failed to connect")
-            || text.contains("cannot connect");
+            || (reports_in_text
+                && [
+                    "Failure [",
+                    "failed to connect",
+                    "cannot connect",
+                    "Failed: ",
+                ]
+                .iter()
+                .any(|m| text.contains(m)));
         if failed {
             if text.contains("unauthorized") {
                 bail!("The device has not authorised this computer. Unlock it and accept the USB debugging prompt.\n{text}");
@@ -101,6 +111,9 @@ impl Adb {
             }
             if text.contains("INSTALL_FAILED_VERSION_DOWNGRADE") {
                 bail!("The device has a newer version code installed.\n{text}");
+            }
+            if text.contains("No activities found") {
+                bail!("The app is not installed on this device.\n{}", text.trim());
             }
             bail!("{what} failed.\n{}", text.trim());
         }
