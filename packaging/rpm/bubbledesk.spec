@@ -1,5 +1,5 @@
 Name:           bubbledesk
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Package Progressive Web Apps as Android apps with Bubblewrap
 License:        Apache-2.0
@@ -45,5 +45,8 @@ cargo build --release --locked
 %exclude %{_datadir}/licenses/bubbledesk/LICENSE
 
 %changelog
+* Tue Dec 08 2026 BubbleDesk contributors - 0.2.0-1
+- Update to 0.2.0
+
 * Sat Dec 05 2026 BubbleDesk contributors - 0.1.0-1
 - Initial release
